@@ -4,3 +4,6 @@ dist/
 .env
 .env.*
 *.log
+
+# 本人の記録の書き出し（写真入り）。リポジトリに入れない
+performance-log-*.json

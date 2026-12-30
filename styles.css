@@ -1,0 +1,26 @@
+/* このアプリだけの見た目。共通の部品は ui.css（~/Dev/_system/templates/pwa-ui/ から写した） */
+.svg-box { display: grid; place-items: center; }
+.icon-btn .svg-box svg { width: 24px; height: 24px; }
+.thumb.kind-show { background: var(--pink); }
+.thumb.kind-live { background: var(--purple); }
+.thumb .svg-box svg { width: 20px; height: 20px; color: #fff; }
+.thumb { width: 48px; height: 48px; border-radius: 8px; }
+.list.with-thumb > .cell + .cell::before { left: 76px; }
+.stats { margin-bottom: 4px; }
+.val.wrap { white-space: normal; max-width: 62%; overflow-wrap: anywhere; color: var(--label); }
+.t1.wrap { white-space: normal; overflow-wrap: anywhere; }
+.song-no { flex: none; width: 1.6em; color: var(--label2); font-size: 15px; font-variant-numeric: tabular-nums; text-align: right; }
+.memory { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; font-size: 16px; }
+.link-row { overflow-wrap: anywhere; font-size: 15px; }
+.footnote.error { color: var(--red); }
+.actions { display: flex; justify-content: center; padding: 20px 16px 0; }
+/* 1 行ずつ足せる列 */
+.line-list .line .field-input { text-align: left; }
+.line-del { flex: none; width: 28px; height: 28px; border-radius: 50%; background: var(--red); color: #fff; font-size: 20px; line-height: 1; display: grid; place-items: center; }
+/* 写真 */
+.photo-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; margin: 0 16px 8px; }
+.photo { position: relative; aspect-ratio: 1; border-radius: 8px; overflow: hidden; background: var(--fill); display: grid; place-items: center; }
+.photo img { width: 100%; height: 100%; object-fit: cover; display: block; cursor: zoom-in; }
+.photo-missing { font-size: 12px; color: var(--label2); }
+.photo-del { position: absolute; top: 4px; right: 4px; width: 28px; height: 28px; border-radius: 50%; background: rgba(0,0,0,.6); color: #fff; font-size: 17px; line-height: 1; }
+.photo-full { display: block; width: calc(100% - 32px); margin: 8px 16px; border-radius: 10px; }
