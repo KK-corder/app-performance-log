@@ -7,7 +7,7 @@
 | カテゴリ | アプリ |
 | 状態 | 試作中 |
 | 作る環境 | Mac（Dev） |
-| 公開 | 非公開 |
+| 公開 | 公開（https://kk-corder.github.io/app-performance-log/） |
 
 <!-- 型の決まりは ~/Dev/_system/rules/repo_format.md §4。見出しの名前と順番を変えない -->
 
@@ -56,4 +56,4 @@ for f in js/*.js ui.js sw.js; do node --check "$f"; done
 ## 状態と次の一手
 
 - 2026-12-29 作成。入力の画面（一覧・追加と編集・詳細・書き出しと読み込み）まで。Mac の Chrome で確かめた
-- 次は本人が iPhone で試す（公開はまだ。GitHub に上げるかは本人が決める）。細かい TODO は `_TODO.md`
+- 2026-12-30 に GitHub Pages で公開した（中身のデータは端末の中だけ）。次は本人が iPhone で試す。細かい TODO は `_TODO.md`
