@@ -3,6 +3,7 @@ import { el, openSheet, openAlert, confirmDelete, toast, segment } from '../ui.j
 import {
   STORAGE_KEY, KINDS, ROLES, newId, parseDate, formatDate, normalizeRecord, isBlank, titleOf,
   groupByYear, filterKind, stats, serializeStored, parseStored, buildExport, parseImport, mergeRecords, splitSongLines,
+  yearsOf, summarize, summaryLine,
 } from './model.js';
 import { idbAdapter, createPhotoStore, shrinkImage, blobToDataUrl, dataUrlToBlob } from './photos.js';
 
@@ -54,6 +55,7 @@ function setBanner(text) {
 const ICONS = {
   show: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.6 5.3 5.8.8-4.2 4.1 1 5.8L12 16.8l-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z"/></svg>',
   live: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></svg>',
+  chart: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20.5h16M7 17V11M12 17V5.5M17 17v-8"/></svg>',
   gear: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.3 2.6h3.4l.5 2.6 1.6.9 2.5-.9 1.7 2.9-2 1.7v1.9l2 1.7-1.7 2.9-2.5-.9-1.6.9-.5 2.6h-3.4l-.5-2.6-1.6-.9-2.5.9-1.7-2.9 2-1.7v-1.9l-2-1.7 1.7-2.9 2.5.9 1.6-.9z"/><circle cx="12" cy="12" r="3"/></svg>',
 };
 function svg(name) {
@@ -437,6 +439,115 @@ function openEditor(rec, { onSaved, onDeleted, presetKind } = {}) {
   if (isNew) setTimeout(() => { const f = body.querySelector('.field-input'); if (f) f.focus(); }, 350);
 }
 
+// ---------- 集計 ----------
+// ES・面接で言う数（公演の数・のべ人数・曲の数・役割ごとの数）を、年と種類と役割で絞って出す
+
+const summaryFilter = { kind: 'show', from: '', to: '', role: '' }; // 開き直しても同じ絞り込み（保存はしない）
+
+function openSummary() {
+  const body = el('div');
+  const sheet = openSheet({ title: '集計', left: { label: '閉じる', onClick: () => sheet.close() }, body });
+  const f = summaryFilter;
+  const kindSegSum = segment({
+    label: '種類', value: f.kind, items: [],
+    onChange: (v) => { f.kind = v; draw(); },
+  });
+
+  function yearSelect(label, key, emptyLabel, years) {
+    if (f[key] && !years.includes(f[key])) f[key] = '';
+    const s = el('select', { class: 'field-input', 'aria-label': label },
+      el('option', { value: '', text: emptyLabel }),
+      years.map((y) => el('option', { value: y, text: `${y} 年` })));
+    s.value = f[key];
+    s.addEventListener('change', () => { f[key] = s.value; draw(); });
+    return el('label', { class: 'cell field' }, el('span', { class: 'field-label', text: label }), s);
+  }
+
+  function draw() {
+    const all = state.records;
+    kindSegSum.setItems([
+      { value: 'show', label: '自分が出た公演', count: all.filter((r) => r.kind === 'show').length },
+      { value: 'live', label: '見に行ったライブ', count: all.filter((r) => r.kind === 'live').length },
+    ]);
+    kindSegSum.set(f.kind);
+    const isShow = f.kind === 'show';
+    const years = yearsOf(all.filter((r) => r.kind === f.kind));
+    const parts = [
+      el('div', { class: 'stick', style: 'padding-top:8px' }, kindSegSum.root),
+      el('div', { class: 'sec', text: '期間' }),
+      el('div', { class: 'list' }, yearSelect('始めの年', 'from', 'いちばん前から', years), yearSelect('終わりの年', 'to', 'いちばん後まで', years)),
+    ];
+    const sum = summarize(all, { ...f, role: isShow ? f.role : '' });
+    if (isShow && f.role && !sum.roleCounts.some((x) => x.role === f.role)) f.role = '';
+
+    const stat = (n, label) => el('div', { class: 'stat' }, el('b', { text: String(n) }), el('span', { text: label }));
+    parts.push(el('div', { class: 'sec', text: isShow && f.role ? `${f.role}をした公演` : '数' }),
+      el('div', { class: 'stats summary-stats' }, ...(isShow
+        ? [stat(sum.count, '公演'), stat(sum.people, 'のべ人数'), stat(sum.songs, '曲')]
+        : [stat(sum.count, 'ライブ'), stat(sum.songs, '曲'), stat(sum.minutes, '分')])));
+
+    const line = summaryLine(sum);
+    if (line) {
+      parts.push(el('div', { class: 'sec', text: 'ES に写す 1 行' }),
+        el('div', { class: 'list' },
+          el('div', { class: 'cell block summary-line', text: line }),
+          el('button', { class: 'cell cell-btn', type: 'button', onclick: () => copyText(line).then((ok) => toast(ok ? 'コピーしました' : 'コピーできませんでした。上の文を長押しして選んでください')) }, 'コピー')));
+    } else {
+      parts.push(el('p', { class: 'footnote', text: years.length || all.some((r) => r.kind === f.kind) ? 'この条件の記録はありません' : `${KINDS[f.kind]}の記録はまだありません` }));
+    }
+    const notes = [
+      sum.undated ? `日付のない ${sum.undated} 件も入っています（期間で絞ると外れます）` : '',
+      sum.peopleMissing ? `人数が空の公演 ${sum.peopleMissing} 件は 0 人として数えています` : '',
+      sum.distinctSongs < sum.songs ? `同じ曲を 1 曲と数えると ${sum.distinctSongs} 曲` : '',
+    ].filter(Boolean);
+    if (notes.length) parts.push(el('p', { class: 'footnote', text: notes.join('。') }));
+
+    if (isShow) {
+      const total = sum.roleCounts.length ? summarize(all, { ...f, role: '' }).count : sum.count;
+      const roleRow = (value, label, count) => el('button', {
+        class: 'cell', type: 'button', 'aria-pressed': String(f.role === value),
+        onclick: () => { if (f.role === value) return; f.role = value; draw(); },
+      }, el('div', { class: 'texts' }, el('div', { class: 't1', text: label })),
+      el('span', { class: 'val', text: `${count} 公演` }),
+      el('span', { class: 'check', 'aria-hidden': 'true', text: f.role === value ? '✓' : '' }));
+      parts.push(el('div', { class: 'sec', text: '自分の役割ごと' }),
+        el('div', { class: 'list role-list' }, roleRow('', 'すべての公演', total), sum.roleCounts.map((x) => roleRow(x.role, x.role, x.count))),
+        el('p', { class: 'footnote', text: '1 つの公演に役割がいくつかあれば、それぞれに数えます' }));
+    }
+
+    if (sum.byYear.length) {
+      const yearText = (g) => (isShow
+        ? [`${g.count} 公演`, `${g.people} 人`, `${g.songs} 曲`]
+        : [`${g.count} 回`, `${g.songs} 曲`, `${g.minutes} 分`]).join(' · ');
+      parts.push(el('div', { class: 'sec', text: '年ごと' }),
+        el('div', { class: 'list' }, sum.byYear.map((g) => el('div', { class: 'cell' },
+          el('div', { class: 'texts' }, el('div', { class: 't1', text: g.year ? `${g.year} 年` : '日付なし' })),
+          el('span', { class: 'val', text: yearText(g) })))));
+    }
+    const scroller = sheet.sheet.querySelector('.sheet-body');
+    const top = scroller ? scroller.scrollTop : 0;
+    body.replaceChildren(...parts);
+    if (scroller) scroller.scrollTop = top;
+  }
+  draw();
+}
+
+async function copyText(text) {
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) { await navigator.clipboard.writeText(text); return true; }
+  } catch { /* 下の方法を試す */ }
+  try {
+    const t = el('textarea', { value: text, readonly: true, style: 'position:fixed;top:0;left:0;opacity:0' });
+    document.body.append(t);
+    t.select();
+    const ok = document.execCommand('copy');
+    t.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 // ---------- 書き出しと読み込み ----------
 
 function openSettings() {
@@ -515,6 +626,9 @@ function start() {
   const gear = document.getElementById('settings-button');
   gear.append(svg('gear'));
   gear.addEventListener('click', openSettings);
+  const chart = document.getElementById('summary-button');
+  chart.append(svg('chart'));
+  chart.addEventListener('click', openSummary);
   const imp = document.getElementById('import-input');
   imp.addEventListener('change', () => { const f = imp.files[0]; imp.value = ''; if (f) importFile(f); });
   load();

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   parseDate, formatDate, normalizeRecord, isBlank, groupByYear, stats, parseStored, serializeStored,
-  buildExport, parseImport, mergeRecords, splitSongLines, filterKind,
+  buildExport, parseImport, mergeRecords, splitSongLines, filterKind, yearsOf, summarize, summaryLine,
 } from '../js/model.js';
 import { fitSize, mapAdapter, createPhotoStore } from '../js/photos.js';
 
@@ -62,6 +62,57 @@ test('集計: 公演の数・のべ人数・曲の数', () => {
     normalizeRecord({ kind: 'live', minutes: 150, songs: ['x', 'y', 'z'] }),
   ];
   assert.deepEqual(stats(recs), { shows: 2, lives: 1, people: 32, showSongs: 3, liveSongs: 3, liveMinutes: 150 });
+});
+
+test('集計の画面: 年・種類・役割で絞り、ES に写せる 1 行を作る', () => {
+  const recs = [
+    normalizeRecord({ kind: 'show', date: '2022.8.25', people: 20, songs: ['Hype Boy', 'Ditto'], roles: ['演出', '振り付け'], minutes: 5 }),
+    normalizeRecord({ kind: 'show', date: '2023', people: 12, songs: ['ditto', 'OMG'], roles: ['演出'] }),
+    normalizeRecord({ kind: 'show', date: '2024-03', people: null, songs: ['Super Shy'], roles: ['出演'] }),
+    normalizeRecord({ kind: 'show', date: '', people: 8, songs: [], roles: ['演出'] }),
+    normalizeRecord({ kind: 'live', date: '2023-05-01', minutes: 150, songs: ['x', 'y', 'z'] }),
+    normalizeRecord({ kind: 'live', date: '2024', minutes: 120, songs: ['x'] }),
+  ];
+  assert.deepEqual(yearsOf(recs), ['2022', '2023', '2024']);
+
+  // 年で絞らないときは日付なしも数え、1 行には年を書かない
+  const all = summarize(recs, { kind: 'show' });
+  assert.equal(all.count, 4);
+  assert.equal(all.people, 40);
+  assert.equal(all.peopleMissing, 1);
+  assert.equal(all.songs, 5);
+  assert.equal(all.distinctSongs, 4); // Ditto と ditto は同じ曲
+  assert.equal(all.undated, 1);
+  assert.deepEqual(all.roleCounts.slice(0, 2), [{ role: '演出', count: 3 }, { role: '振り付け', count: 1 }]);
+  assert.equal(all.roleCounts.find((x) => x.role === '出演').count, 1);
+  assert.deepEqual(all.byYear.map((g) => g.year), ['2024', '2023', '2022', '']);
+  assert.equal(summaryLine(all), '4 公演・のべ 40 人・5 曲');
+
+  // 年で絞ると日付なしは外れる。始めと終わりが逆でもよい
+  const range = summarize(recs, { kind: 'show', from: '2023', to: '2022' });
+  assert.equal(range.count, 2);
+  assert.equal(range.undated, 0);
+  assert.equal(summaryLine(range), '2022〜2023 年に 2 公演・のべ 32 人・4 曲');
+  assert.equal(summarize(recs, { kind: 'show', from: '2023' }).count, 2);
+  assert.equal(summarize(recs, { kind: 'show', to: '2022' }).count, 1);
+
+  // 役割で絞る（役割ごとの数は絞る前の公演から）
+  const dir = summarize(recs, { kind: 'show', from: '2022', to: '2024', role: '演出' });
+  assert.equal(dir.count, 2);
+  assert.equal(dir.roleCounts.find((x) => x.role === '演出').count, 2);
+  assert.equal(summaryLine(dir), '2022〜2023 年に演出として 2 公演・のべ 32 人・4 曲');
+  assert.equal(summaryLine(summarize(recs, { kind: 'show', from: '2024', to: '2024' })), '2024 年に 1 公演・1 曲');
+
+  // ライブ: 役割は見ない
+  const live = summarize(recs, { kind: 'live', role: '演出' });
+  assert.equal(live.count, 2);
+  assert.equal(live.minutes, 270);
+  assert.equal(live.distinctSongs, 3);
+  assert.deepEqual(live.roleCounts, []);
+  assert.equal(summaryLine(live), '2023〜2024 年にライブ 2 回・4 曲・270 分');
+
+  // 何もないとき
+  assert.equal(summaryLine(summarize([], { kind: 'show' })), '');
 });
 
 test('保存: 書いたものを読み戻せる・壊れた中身は corrupt', () => {

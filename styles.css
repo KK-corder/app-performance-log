@@ -13,6 +13,11 @@
 .memory { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; font-size: 16px; }
 .link-row { overflow-wrap: anywhere; font-size: 15px; }
 .footnote.error { color: var(--red); }
+/* 集計 */
+.summary-stats { margin-top: 0; }
+.summary-line { font-size: 17px; line-height: 1.45; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
+.role-list .val + .check { margin-left: 0; }
+.role-list .check { width: 20px; text-align: center; }
 .actions { display: flex; justify-content: center; padding: 20px 16px 0; }
 /* 1 行ずつ足せる列 */
 .line-list .line .field-input { text-align: left; }

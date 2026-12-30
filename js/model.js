@@ -140,6 +140,76 @@ export function stats(records) {
   };
 }
 
+// ---- 集計の画面（年と種類と役割で絞り、ES に写せる 1 行を作る） ----
+// 記録にある年（古い順）
+export function yearsOf(records) {
+  return [...new Set(records.map((r) => yearOf(r.date)).filter(Boolean))].sort();
+}
+
+// 曲の重なりを数えるときの名前（全角・大文字小文字・空白の違いは同じ曲とみる）
+const songKey = (s) => String(s).normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
+
+// kind: 'show' | 'live'。from・to: 'YYYY'（空ならその側は絞らない）。role: 公演の役割（空ならすべて）
+// 年で絞るときは日付のない記録を外す（何年のものか分からないため）。両方空なら日付なしも数える
+export function summarize(records, { kind = 'show', from = '', to = '', role = '' } = {}) {
+  let lo = from || ''; let hi = to || '';
+  if (lo && hi && lo > hi) [lo, hi] = [hi, lo];
+  const byYearRange = !!(lo || hi);
+  const base = records.filter((r) => {
+    if (r.kind !== kind) return false;
+    const y = yearOf(r.date);
+    if (!byYearRange) return true;
+    if (!y) return false;
+    return (!lo || y >= lo) && (!hi || y <= hi);
+  });
+  // 役割ごとの数（役割で絞る前の公演から。決まった役割の順、ほかの役割はそのあと）
+  const roleMap = new Map(kind === 'show' ? ROLES.map((x) => [x, 0]) : []);
+  if (kind === 'show') for (const r of base) for (const x of new Set(r.roles)) roleMap.set(x, (roleMap.get(x) || 0) + 1);
+  const roleCounts = [...roleMap.entries()].map(([name, count]) => ({ role: name, count }));
+  const recs = kind === 'show' && role ? base.filter((r) => r.roles.includes(role)) : base;
+
+  const years = recs.map((r) => yearOf(r.date)).filter(Boolean).sort();
+  const yearMap = new Map();
+  for (const r of recs) {
+    const y = yearOf(r.date);
+    if (!yearMap.has(y)) yearMap.set(y, { year: y, count: 0, people: 0, songs: 0, minutes: 0 });
+    const g = yearMap.get(y);
+    g.count += 1; g.people += r.people || 0; g.songs += r.songs.length; g.minutes += r.minutes || 0;
+  }
+  // 年ごと: 新しい年から。日付なしは最後
+  const byYear = [...yearMap.values()].sort((a, b) => (!a.year ? 1 : !b.year ? -1 : a.year < b.year ? 1 : -1));
+  return {
+    kind,
+    role: kind === 'show' ? role || '' : '',
+    count: recs.length,
+    people: recs.reduce((s, r) => s + (r.people || 0), 0),
+    peopleMissing: kind === 'show' ? recs.filter((r) => r.people === null).length : 0,
+    songs: recs.reduce((s, r) => s + r.songs.length, 0),
+    distinctSongs: new Set(recs.flatMap((r) => r.songs.map(songKey)).filter(Boolean)).size,
+    minutes: recs.reduce((s, r) => s + (r.minutes || 0), 0),
+    firstYear: years[0] || '',
+    lastYear: years[years.length - 1] || '',
+    undated: recs.filter((r) => !yearOf(r.date)).length,
+    roleCounts,
+    byYear,
+  };
+}
+
+// ES・面接にそのまま写せる 1 行。例「2022〜2024 年に演出として 18 公演・のべ 420 人・52 曲」
+// 年は数えた記録の中の最初と最後の年。日付なしが混じるときは年を書かない（年の外の記録も入っているため）
+export function summaryLine(sum) {
+  if (!sum.count) return '';
+  let when = '';
+  if (sum.firstYear && !sum.undated) when = sum.firstYear === sum.lastYear ? `${sum.firstYear} 年に` : `${sum.firstYear}〜${sum.lastYear} 年に`;
+  const parts = sum.kind === 'show'
+    ? [`${sum.count} 公演`, sum.people ? `のべ ${sum.people} 人` : '', sum.songs ? `${sum.songs} 曲` : '']
+    : [`ライブ ${sum.count} 回`, sum.songs ? `${sum.songs} 曲` : '', sum.minutes ? `${sum.minutes} 分` : ''];
+  const body = parts.filter(Boolean).join('・');
+  if (sum.kind !== 'show') return `${when}${body}`; // 「2023〜2024 年にライブ 12 回・…」
+  const as = sum.role ? `${sum.role}として` : '';
+  return [`${when}${as}`, body].filter(Boolean).join(' ');
+}
+
 // ---- 保存の中身（localStorage） ----
 export function serializeStored(records) {
   return JSON.stringify({ version: EXPORT_VERSION, records });

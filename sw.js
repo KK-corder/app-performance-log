@@ -1,6 +1,6 @@
 // アプリの殻（同じ場所の HTML・CSS・JS・アイコン）だけをキャッシュする。外の通信はしない・横取りしない。
 // 殻を変えたら CACHE_NAME の数字を上げる。殻は「つながっていれば新しいもの、つながらなければキャッシュ」（DanceSongList と同じ）
-const CACHE_NAME = 'performance-log-shell-v1';
+const CACHE_NAME = 'performance-log-shell-v2';
 const SHELL = [
   './',
   'index.html',
