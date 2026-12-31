@@ -19,5 +19,5 @@ Dev 共通ルール: `/Users/kakeru/Dev/_system/rules/dev.md`（Claude は指示
 
 - `node --test tests/`・`for f in js/*.js ui.js sw.js; do node --check "$f"; done`・`git diff --check`
 - 起動: Dev の作品一覧のサーバー（http://localhost:8765/4_アプリ/PerformanceLog/ ）か、`cd ~/Dev/4_アプリ && python3 -m http.server 8080 --bind 127.0.0.1` → http://localhost:8080/PerformanceLog/
-- 確認する操作: 追加 → 一覧（年ごと・種類のセグメント・上の数）→ 詳細 → 編集 → 削除 → 再読み込みで残る → 書き出し → 読み込み。390×844 とダークモードで崩れない。Codex はブラウザを起動しない
+- 確認する操作: 追加 → 一覧（年ごと・種類のセグメント・写真のカード）→ 詳細（上の写真を横に送る・押すと大きく） → 編集 → 削除 → 再読み込みで残る → 書き出し → 読み込み。390×844 とダークモードで崩れない。Codex はブラウザを起動しない
 - 確かめた記録は消しておく（`localStorage` の `performance-log-v1` と IndexedDB の `performance-log-photos`）

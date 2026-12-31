@@ -57,3 +57,4 @@ for f in js/*.js ui.js sw.js; do node --check "$f"; done
 
 - 2026-12-29 作成。入力の画面（一覧・追加と編集・詳細・書き出しと読み込み）まで。Mac の Chrome で確かめた
 - 2026-12-30 に GitHub Pages で公開した（中身のデータは端末の中だけ）。次は本人が iPhone で試す。細かい TODO は `_TODO.md`
+- 2026-12-31 一覧を写真を大きく出すカードに、詳細を写真が上の形にした（`pwa-ui` の部品の最新版に写し直した）。報告は `docs/reports/20261231-pwa-ui-look-claude.md`

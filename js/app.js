@@ -2,7 +2,7 @@
 import { el, openSheet, openAlert, confirmDelete, toast, segment } from '../ui.js';
 import {
   STORAGE_KEY, KINDS, ROLES, newId, parseDate, formatDate, normalizeRecord, isBlank, titleOf,
-  groupByYear, filterKind, stats, serializeStored, parseStored, buildExport, parseImport, mergeRecords, splitSongLines,
+  groupByYear, filterKind, serializeStored, parseStored, buildExport, parseImport, mergeRecords, splitSongLines,
   yearsOf, summarize, summaryLine,
 } from './model.js';
 import { idbAdapter, createPhotoStore, shrinkImage, blobToDataUrl, dataUrlToBlob } from './photos.js';
@@ -64,15 +64,18 @@ function svg(name) {
   return box;
 }
 
-function thumbFor(rec) {
-  const box = el('div', { class: `thumb kind-${rec.kind}`, 'aria-hidden': 'true' }, svg(rec.kind));
-  if (rec.photos[0]) {
-    photos.url(rec.photos[0]).then((u) => {
-      if (!u) return;
-      box.replaceChildren(el('img', { src: u, alt: '', decoding: 'async' }));
-    }).catch(() => {});
-  }
-  return box;
+// 写真を枠に入れる。枠の大きさは CSS で先に決めてあるので、読み込みの前と後で高さは変わらない（⑦）。
+// 待つ間は枠を無地のまま（長くかかるときだけ薄く明滅。⑩）。写真がなければ onMissing
+function photoInto(box, id, onMissing) {
+  box.classList.add('wait');
+  const fail = () => { box.classList.remove('wait'); onMissing(); };
+  photos.url(id).then((u) => {
+    if (!u) { fail(); return; }
+    const img = el('img', { src: u, alt: '', decoding: 'async', loading: 'lazy' });
+    img.addEventListener('load', () => { box.classList.remove('wait'); img.classList.add('in'); }, { once: true });
+    img.addEventListener('error', () => { img.remove(); fail(); }, { once: true });
+    box.prepend(img);
+  }).catch(fail);
 }
 
 // ---------- 一覧 ----------
@@ -91,19 +94,8 @@ function renderList() {
     { value: 'show', label: '公演', count: all.filter((r) => r.kind === 'show').length },
     { value: 'live', label: 'ライブ', count: all.filter((r) => r.kind === 'live').length },
   ]);
+  // 公演の数・のべ人数などの数は、集計の画面（右上のグラフのボタン）だけに出す。一覧は写真を見る所（⑤）
   const recs = filterKind(all, state.kind);
-  const s = stats(recs);
-  const statsBox = document.getElementById('stats');
-  const stat = (n, label) => el('div', { class: 'stat' }, el('b', { text: String(n) }), el('span', { text: label }));
-  if (!recs.length) statsBox.hidden = true;
-  else {
-    statsBox.hidden = false;
-    const show = [stat(s.shows, '公演'), stat(s.people, 'のべ人数'), stat(s.showSongs, '公演の曲')];
-    statsBox.replaceChildren(...(state.kind === 'live'
-      ? [stat(s.lives, 'ライブ'), stat(s.liveSongs, '曲'), stat(s.liveMinutes, '分')]
-      : state.kind === 'show' ? show : [...show, stat(s.lives, 'ライブ')]));
-  }
-
   const listBox = document.getElementById('list');
   const empty = document.getElementById('empty');
   if (!recs.length) {
@@ -115,53 +107,95 @@ function renderList() {
   empty.hidden = true;
   const parts = [];
   for (const g of groupByYear(recs)) {
-    parts.push(el('div', { class: 'sec', text: `${g.year ? `${g.year}年` : '日付なし'} · ${g.records.length} 件` }));
-    parts.push(el('div', { class: 'list with-thumb' }, g.records.map(rowFor)));
+    parts.push(el('div', { class: 'sec media-sec', text: `${g.year ? `${g.year}年` : '日付なし'} · ${g.records.length} 件` }));
+    parts.push(el('div', { class: 'media-list' }, g.records.map(cardFor)));
   }
   listBox.replaceChildren(...parts);
 }
 
-function rowFor(rec) {
-  const sub = [formatDate(rec.date), rec.place, rec.kind === 'show' && rec.people !== null ? `${rec.people} 人` : '', rec.songs.length ? `${rec.songs.length} 曲` : '']
-    .filter(Boolean).join(' · ');
-  return el('button', { class: 'cell', type: 'button', 'data-id': rec.id, onclick: () => openDetail(rec.id) },
-    thumbFor(rec),
-    el('div', { class: 'texts' },
-      el('div', { class: 't1' }, titleOf(rec)),
-      el('div', { class: 't2' }, sub || (rec.event || KINDS[rec.kind]))),
-    rec.minutes !== null ? el('span', { class: 'val', text: `${rec.minutes} 分` }) : null,
-    el('span', { class: 'chev', 'aria-hidden': 'true' }, '›'));
+// 一覧の 1 件: 写真を大きく、その下に題と「日付 · 会場」。カード全体を押すと詳細（⑧）。種類の札は付けない（⑥）
+function cardFor(rec) {
+  const title = titleOf(rec);
+  const frame = el('span', { class: 'media-frame', 'aria-hidden': 'true' });
+  const placeholder = () => frame.replaceChildren(svg(rec.kind));
+  if (rec.photos[0]) photoInto(frame, rec.photos[0], placeholder); else placeholder();
+  const sub = [formatDate(rec.date), rec.place !== title ? rec.place : ''].filter(Boolean).join(' · ')
+    || (rec.event !== title ? rec.event : '') || KINDS[rec.kind];
+  return el('button', { class: 'media-card', type: 'button', 'data-id': rec.id, onclick: () => openDetail(rec.id) },
+    frame,
+    el('span', { class: 'media-title', text: title }),
+    el('span', { class: 'media-sub', text: sub }));
 }
 
 // ---------- 詳細 ----------
 
+// 中身と上の帯のボタンを、あとから差し替えられるシート。詳細の「編集」で、同じシートのまま編集に切り替える
+// （連絡先のアプリと同じ。シートの上にシートを重ねない。③）
+function sheetHost() {
+  const h = { left: () => {}, right: () => {}, beforeClose: null };
+  const body = el('div');
+  const sheet = openSheet({
+    title: '',
+    left: { label: '', onClick: () => h.left() },
+    right: { label: '', onClick: () => h.right() },
+    body,
+    beforeClose: () => (h.beforeClose ? h.beforeClose() : true),
+  });
+  return {
+    sheet,
+    body,
+    scroller: sheet.sheet.querySelector('.sheet-body'),
+    setNav({ title, left, right, bold = false, beforeClose = null }) {
+      sheet.titleEl.textContent = title;
+      sheet.sheet.setAttribute('aria-label', title);
+      sheet.leftBtn.textContent = left.label; h.left = left.onClick;
+      sheet.rightBtn.textContent = right.label; h.right = right.onClick;
+      sheet.rightBtn.classList.toggle('bold', bold);
+      sheet.rightBtn.disabled = false;
+      h.beforeClose = beforeClose;
+    },
+    setRightDisabled(v) { sheet.rightBtn.disabled = v; },
+    close: (force) => sheet.close(force),
+  };
+}
+
 function openDetail(id) {
   const find = () => state.records.find((r) => r.id === id);
   if (!find()) return;
-  const body = el('div');
-  const sheet = openSheet({
-    title: titleOf(find()),
-    left: { label: '閉じる', onClick: () => sheet.close() },
-    right: { label: '編集', onClick: () => openEditor(find(), { onSaved: draw, onDeleted: () => sheet.close(true) }) },
-    body,
-  });
+  const host = sheetHost();
+  const { body, scroller } = host;
   function draw() {
     const rec = find();
-    if (!rec) { sheet.close(true); return; }
-    sheet.titleEl.textContent = titleOf(rec);
-    const row = (label, value) => (value === '' || value === null || value === undefined ? null
-      : el('div', { class: 'cell' }, el('div', { class: 'texts' }, el('div', { class: 't1', text: label })), el('span', { class: 'val wrap', text: String(value) })));
+    if (!rec) { host.close(true); return; }
+    host.setNav({
+      title: titleOf(rec),
+      left: { label: '閉じる', onClick: () => host.close() },
+      right: { label: '編集', onClick: () => openEditor(find(), { host, onDone: draw }) },
+    });
     const isShow = rec.kind === 'show';
-    const parts = [
-      el('div', { class: 'sec' }, el('span', { class: 'badge', style: `--k: var(${isShow ? '--pink' : '--purple'})`, text: KINDS[rec.kind] })),
-      el('div', { class: 'list' },
-        row('いつ', formatDate(rec.date) || '（未入力）'),
-        row('どこで', rec.place),
-        row(isShow ? '誰の' : 'アーティスト', rec.who),
-        row(isShow ? '依頼主' : 'イベント', rec.event),
-        isShow ? row('何人で', rec.people === null ? '' : `${rec.people} 人`) : null,
-        row('尺', rec.minutes === null ? '' : `${rec.minutes} 分`)),
-    ];
+    const title = titleOf(rec);
+    // 題に使った欄は下の行に繰り返さない
+    const titleKey = rec.who ? 'who' : rec.event ? 'event' : rec.place ? 'place' : '';
+    const row = (label, key, value) => (key === titleKey || value === '' || value === null || value === undefined ? null
+      : el('div', { class: 'cell' }, el('div', { class: 'texts' }, el('div', { class: 't1', text: label })), el('span', { class: 'val wrap', text: String(value) })));
+    const parts = [];
+    if (rec.photos.length) parts.push(photoCarousel(rec.photos));
+    parts.push(
+      el('div', { class: `list detail-head${rec.photos.length ? '' : ' no-photo'}` },
+        el('div', { class: 'cell block' },
+          el('div', { class: 'detail-title', text: title }),
+          el('div', { class: 't2', text: isShow ? '自分が出た公演' : '見に行ったライブ' })),
+        row('いつ', 'date', formatDate(rec.date) || '（未入力）'),
+        row('どこで', 'place', rec.place),
+        row(isShow ? '誰の' : 'アーティスト', 'who', rec.who),
+        row(isShow ? '依頼主' : 'イベント', 'event', rec.event),
+        isShow ? row('何人で', 'people', rec.people === null ? '' : `${rec.people} 人`) : null,
+        row('尺', 'minutes', rec.minutes === null ? '' : `${rec.minutes} 分`)),
+    );
+    // 思い出は、行った・出たときを思い返すこのアプリの主なので、基本の欄のすぐ下に置く
+    if (rec.memory) {
+      parts.push(el('div', { class: 'sec', text: '思い出' }), el('div', { class: 'list' }, el('div', { class: 'cell block memory', text: rec.memory })));
+    }
     if (isShow && rec.roles.length) {
       parts.push(el('div', { class: 'sec', text: '自分の役割' }),
         el('div', { class: 'list' }, el('div', { class: 'cell block' }, el('div', { class: 'chips' }, rec.roles.map((r) => el('span', { class: 'chip small', text: r }))))));
@@ -170,12 +204,6 @@ function openDetail(id) {
       parts.push(el('div', { class: 'sec', text: `${isShow ? '曲' : 'セトリ'} · ${rec.songs.length} 曲` }),
         el('div', { class: 'list' }, rec.songs.map((s, i) => el('div', { class: 'cell' }, el('span', { class: 'song-no', text: String(i + 1) }), el('div', { class: 'texts' }, el('div', { class: 't1 wrap', text: s }))))));
     }
-    if (rec.memory) {
-      parts.push(el('div', { class: 'sec', text: '思い出' }), el('div', { class: 'list' }, el('div', { class: 'cell block memory', text: rec.memory })));
-    }
-    if (rec.photos.length) {
-      parts.push(el('div', { class: 'sec', text: `写真 · ${rec.photos.length} 枚` }), photoGrid(rec.photos, null));
-    }
     if (isShow && rec.videos.length) {
       parts.push(el('div', { class: 'sec', text: '動画のリンク' }),
         el('div', { class: 'list' }, rec.videos.map((u) => (/^https?:\/\//i.test(u)
@@ -183,26 +211,66 @@ function openDetail(id) {
           : el('div', { class: 'cell link-row', text: u })))));
     }
     parts.push(el('div', { class: 'list', style: 'margin-top:28px' },
-      el('button', { class: 'cell cell-btn destructive', type: 'button', onclick: () => deleteRecord(rec, () => sheet.close(true)) }, 'この記録を削除')));
+      el('button', { class: 'cell cell-btn destructive', type: 'button', onclick: () => deleteRecord(rec, () => host.close(true)) }, 'この記録を削除')));
     body.replaceChildren(...parts);
+    scroller.scrollTop = 0;
   }
   draw();
 }
 
+const missingMark = () => el('span', { class: 'photo-missing', text: '写真なし' });
+
+// 編集のシートの写真（3 列。× で外す。押すと大きく見る）
 function photoGrid(ids, onRemove) {
-  return el('div', { class: 'photo-grid' }, ids.map((id) => {
+  return el('div', { class: 'photo-grid' }, ids.map((id, i) => {
     const box = el('div', { class: 'photo' });
-    photos.url(id).then((u) => {
-      if (u) box.prepend(el('img', { src: u, alt: '', decoding: 'async', onclick: () => openPhoto(u) }));
-      else box.prepend(el('span', { class: 'photo-missing', text: '写真なし' }));
-    }).catch(() => box.prepend(el('span', { class: 'photo-missing', text: '写真なし' })));
+    const open = el('button', { class: 'photo-open', type: 'button', 'aria-label': `写真 ${i + 1} を大きく見る`, onclick: () => openViewer(ids, i) });
+    photoInto(open, id, () => open.replaceChildren(missingMark()));
+    box.append(open);
     if (onRemove) box.append(el('button', { class: 'photo-del', type: 'button', 'aria-label': '写真を外す', onclick: () => onRemove(id) }, '×'));
     return box;
   }));
 }
 
-function openPhoto(url) {
-  const sheet = openSheet({ title: '写真', left: { label: '閉じる', onClick: () => sheet.close() }, body: el('img', { class: 'photo-full', src: url, alt: '' }) });
+// 詳細の上の写真。一覧のカードと同じ縦横比で、複数あれば横に送る（下に今の位置の点）
+function photoCarousel(ids) {
+  const track = el('div', { class: 'carousel-track' }, ids.map((id, i) => {
+    const slide = el('button', { class: 'carousel-slide', type: 'button', 'aria-label': `写真 ${i + 1}/${ids.length} を大きく見る`, onclick: () => openViewer(ids, i) });
+    photoInto(slide, id, () => slide.replaceChildren(missingMark()));
+    return slide;
+  }));
+  const root = el('div', { class: 'carousel' }, track);
+  if (ids.length > 1) {
+    const dots = el('div', { class: 'dots', 'aria-hidden': 'true' }, ids.map((_, i) => el('span', { class: i === 0 ? 'on' : '' })));
+    track.addEventListener('scroll', () => {
+      const i = Math.round(track.scrollLeft / Math.max(1, track.clientWidth));
+      [...dots.children].forEach((d, j) => d.classList.toggle('on', j === i));
+    }, { passive: true });
+    root.append(dots);
+  }
+  return root;
+}
+
+// 写真を画面いっぱいに、切らずに見る（写真のアプリと同じく横に送る）。シートではなく写真だけの表示
+function openViewer(ids, start) {
+  const count = el('span', { class: 'viewer-count' });
+  const track = el('div', { class: 'viewer-track' }, ids.map((id) => {
+    const slide = el('div', { class: 'viewer-slide' });
+    photos.url(id).then((u) => slide.append(u ? el('img', { src: u, alt: '' }) : missingMark())).catch(() => slide.append(missingMark()));
+    return slide;
+  }));
+  const at = () => Math.round(track.scrollLeft / Math.max(1, track.clientWidth));
+  const showCount = () => { count.textContent = ids.length > 1 ? `${at() + 1} / ${ids.length}` : ''; };
+  const onKey = (e) => { if (e.key === 'Escape') close(); };
+  const wrap = el('div', { class: 'viewer', role: 'dialog', 'aria-modal': 'true', 'aria-label': '写真' },
+    el('div', { class: 'nav viewer-bar' }, el('button', { class: 'nav-btn', type: 'button', onclick: () => close() }, '閉じる'), count, el('span')),
+    track);
+  function close() { document.removeEventListener('keydown', onKey); wrap.remove(); }
+  document.addEventListener('keydown', onKey);
+  track.addEventListener('scroll', showCount, { passive: true });
+  document.getElementById('layer').append(wrap);
+  track.scrollLeft = start * track.clientWidth;
+  showCount();
 }
 
 function deleteRecord(rec, after) {
@@ -218,8 +286,22 @@ function deleteRecord(rec, after) {
 
 // ---------- 追加と編集 ----------
 
-function openEditor(rec, { onSaved, onDeleted, presetKind } = {}) {
+// host を渡すと（詳細から）、そのシートの中身を編集に切り替え、保存・キャンセルで onDone（詳細に戻る）。
+// 渡さないと（新しい記録）、自分のシートを開き、保存・キャンセルで閉じる
+function openEditor(rec, { host: given, onDone, presetKind } = {}) {
   const isNew = !rec;
+  const host = given || sheetHost();
+  let active = true; // この編集が開いているか。閉じたあとに終わった非同期の処理は、これを見て何もしない
+  let shrinking = 0; // 縮めている途中の写真の選び（回数）
+  let shrinkMsg = ''; // 縮めている間に出している知らせ
+  const finish = () => {
+    active = false;
+    // 縮めている途中で閉じたら、その知らせを消す（もう縮めていないのに最大 10 秒残るため。ほかの知らせは消さない）
+    const t = document.getElementById('toast');
+    if (shrinking && t && t.textContent === shrinkMsg) t.classList.remove('show');
+  };
+  const closeAll = () => { finish(); host.close(true); };
+  const leave = () => { finish(); if (given) onDone(); else host.close(true); };
   const original = rec ? structuredClone(rec) : null;
   const draft = rec ? structuredClone(rec) : {
     id: newId(), kind: presetKind || (state.kind === 'live' ? 'live' : 'show'), date: '', place: '', who: '', event: '',
@@ -230,22 +312,26 @@ function openEditor(rec, { onSaved, onDeleted, presetKind } = {}) {
   const addedPhotos = []; // このシートで足した写真（破棄したら消す）
   const touch = () => { dirty = true; };
 
-  const body = el('div', { class: 'editor' });
-  const sheet = openSheet({
+  const { body } = host;
+  // 書きかけを捨てるかの確かめ（削除と同じく取り消せないので、ここだけアラートを重ねる）
+  const confirmDiscard = (then) => openAlert({
+    title: '変更を破棄しますか？',
+    message: '入れた内容は残りません',
+    buttons: [{ label: '編集を続ける', style: 'cancel' }, { label: '破棄', style: 'destructive', onClick: () => { discardPhotos(); dirty = false; then(); } }],
+  });
+  host.setNav({
     title: isNew ? '新しい記録' : '記録を編集',
-    left: { label: 'キャンセル', onClick: () => sheet.close() },
-    right: { label: isNew ? '追加' : '保存', bold: true, onClick: () => save(false) },
-    body,
+    left: { label: 'キャンセル', onClick: () => { if (!dirty) { discardPhotos(); leave(); } else confirmDiscard(leave); } },
+    right: { label: isNew ? '追加' : '保存', onClick: () => save(false) },
+    bold: true,
+    // 背景を押す・つまみを引いたとき（詳細から来ていても、シートごと閉じる）
     beforeClose: () => {
-      if (!dirty) { discardPhotos(); return true; }
-      openAlert({
-        title: '変更を破棄しますか？',
-        message: '入れた内容は残りません',
-        buttons: [{ label: '編集を続ける', style: 'cancel' }, { label: '破棄', style: 'destructive', onClick: () => { discardPhotos(); sheet.close(true); } }],
-      });
+      if (!dirty) { discardPhotos(); finish(); return true; }
+      confirmDiscard(closeAll);
       return false;
     },
   });
+  host.scroller.scrollTop = 0;
   function discardPhotos() { for (const p of addedPhotos) photos.remove(p).catch(() => {}); addedPhotos.length = 0; }
 
   // 1 行の入力欄
@@ -335,25 +421,40 @@ function openEditor(rec, { onSaved, onDeleted, presetKind } = {}) {
   }))));
 
   const fileInput = el('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true, class: 'photo-input' });
+  // 縮めている間に編集を閉じたら（キャンセル・保存・背景・削除）、終わった写真は捨て、画面も書き換えない。
+  // 詳細から来たときは同じシートの中身が詳細や次の編集に替わっているので、ここで書くと壊れる（2026-12-31 Codex の指摘）
   fileInput.addEventListener('change', async () => {
     const files = [...fileInput.files];
     fileInput.value = '';
     if (!files.length) return;
     if (!photos.available) { toast('この端末では写真を保存できません'); return; }
-    toast(`写真を ${files.length} 枚縮めています…`, 10000);
+    shrinkMsg = `写真を ${files.length} 枚縮めています…`;
+    toast(shrinkMsg, 10000);
+    shrinking += 1;
+    host.setRightDisabled(true); // 縮め終わるまで保存できない（写真が半分だけ入った記録を作らない）
     let ok = 0;
-    for (const f of files) {
-      try {
-        const blob = await shrinkImage(f);
-        const id = newId('p');
-        await photos.put(id, blob);
-        addedPhotos.push(id);
-        draft.photos.push(id);
-        ok += 1;
-      } catch { /* 読めない写真は飛ばす */ }
+    try {
+      for (const f of files) {
+        if (!active) break; // 閉じたら残りの写真は縮めない
+        try {
+          const blob = await shrinkImage(f);
+          if (!active) break;
+          const id = newId('p');
+          await photos.put(id, blob);
+          if (!active) { photos.remove(id).catch(() => {}); break; }
+          addedPhotos.push(id);
+          draft.photos.push(id);
+          ok += 1;
+        } catch { /* 読めない写真は飛ばす */ }
+      }
+    } finally {
+      shrinking -= 1;
+      if (active && !shrinking) host.setRightDisabled(false);
     }
+    if (!active) return;
     touch();
-    toast(ok === files.length ? `写真を ${ok} 枚足しました` : `写真を ${ok} 枚足しました（${files.length - ok} 枚は読めませんでした）`);
+    // 続けて選んだ写真をまだ縮めているなら「縮めています」の知らせを残す（足し終わったように見せない）
+    if (!shrinking) toast(ok === files.length ? `写真を ${ok} 枚足しました` : `写真を ${ok} 枚足しました（${files.length - ok} 枚は読めませんでした）`);
     draw();
   });
 
@@ -361,19 +462,19 @@ function openEditor(rec, { onSaved, onDeleted, presetKind } = {}) {
   const showDateNote = () => {
     const p = parseDate(dateText);
     dateNote.classList.toggle('error', p === null);
-    dateNote.textContent = p === null ? '日付の形が読めません。例: 2022.8.25・2022.8・2022'
-      : p ? `${formatDate(p)} として残します` : '年だけ・年と月だけでもよい。例: 2022.8.25・2022.8・2022';
+    dateNote.textContent = p === null ? '日付の形が読めません（例: 2022.8.25・2022.8・2022）'
+      : p ? `${formatDate(p)} として残します` : '年だけ・年と月だけでもよい（例: 2022・2022.8）';
   };
 
   function draw() {
     const isShow = draft.kind === 'show';
-    const scrollTop = sheet.sheet.querySelector('.sheet-body').scrollTop;
+    const scrollTop = host.scroller.scrollTop;
     const kindSegEditor = segment({
       label: '種類', value: draft.kind,
       items: [{ value: 'show', label: '自分が出た公演' }, { value: 'live', label: '見に行ったライブ' }],
       onChange: (v) => { touch(); draft.kind = v; draw(); },
     });
-    const dateInput = el('input', { class: 'field-input', type: 'text', inputmode: 'decimal', placeholder: '2022.8.25', enterkeyhint: 'next', autocomplete: 'off', value: dateText });
+    const dateInput = el('input', { class: 'field-input date-input', type: 'text', inputmode: 'decimal', placeholder: '2022.8.25', enterkeyhint: 'next', autocomplete: 'off', value: dateText });
     dateInput.addEventListener('input', () => { touch(); dateText = dateInput.value; showDateNote(); });
     showDateNote();
 
@@ -391,8 +492,8 @@ function openEditor(rec, { onSaved, onDeleted, presetKind } = {}) {
     ];
     if (isShow) parts.push(el('div', { class: 'sec', text: '自分の役割（いくつでも）' }), roleChips());
     parts.push(el('div', { class: 'sec', text: isShow ? '曲（1 行に 1 曲）' : 'セトリ（1 行に 1 曲）' }),
-      lineList('songs', { placeholder: '曲名を入れると次の行が出る', numbered: true }),
-      el('p', { class: 'footnote', text: '何行かまとめて貼ると 1 行ずつに分けます（先頭の番号は取ります）' }));
+      lineList('songs', { placeholder: '曲名', numbered: true }),
+      el('p', { class: 'footnote', text: 'まとめて貼ると 1 行ずつに分け、先頭の番号は取ります' }));
     const memo = el('textarea', { class: 'field-input', placeholder: 'どんな感じだったか', rows: 4 });
     memo.value = draft.memory;
     memo.addEventListener('input', () => { touch(); draft.memory = memo.value; });
@@ -407,15 +508,24 @@ function openEditor(rec, { onSaved, onDeleted, presetKind } = {}) {
       parts.push(el('div', { class: 'actions' }, el('button', { class: 'pill-btn gray', type: 'button', onclick: () => save(true) }, '追加して、続けて次を入れる')));
     } else {
       parts.push(el('div', { class: 'list', style: 'margin-top:28px' },
-        el('button', { class: 'cell cell-btn destructive', type: 'button', onclick: () => deleteRecord(original, () => { dirty = false; discardPhotos(); sheet.close(true); if (onDeleted) onDeleted(); }) }, 'この記録を削除')));
+        el('button', { class: 'cell cell-btn destructive', type: 'button', onclick: () => deleteRecord(original, () => { dirty = false; discardPhotos(); closeAll(); }) }, 'この記録を削除')));
     }
     body.replaceChildren(...parts);
-    sheet.sheet.querySelector('.sheet-body').scrollTop = scrollTop;
+    host.scroller.scrollTop = scrollTop;
   }
 
   async function save(again) {
+    if (!active) return;
+    // 上の保存のボタンは縮めている間は押せない。「追加して、続けて次を入れる」もここで止める
+    if (shrinking) { toast('写真を縮めています。終わってから保存できます'); return; }
     const date = parseDate(dateText);
-    if (date === null) { openAlert({ title: '日付の形が読めません', message: '例: 2022.8.25・2022.8・2022\n分からなければ空のままでよい', buttons: [{ label: 'OK', style: 'cancel' }] }); return; }
+    if (date === null) {
+      // アラートを重ねず、赤字の出ている「いつ」の欄へ戻す（③）
+      const d = body.querySelector('.date-input');
+      if (d) { d.scrollIntoView({ block: 'center' }); d.focus(); }
+      toast('日付の形が読めません');
+      return;
+    }
     const now = new Date().toISOString();
     const rec = normalizeRecord({ ...draft, date, createdAt: original ? original.createdAt : now, updatedAt: now });
     if (isBlank(rec)) { toast('何も入っていません'); return; }
@@ -428,9 +538,8 @@ function openEditor(rec, { onSaved, onDeleted, presetKind } = {}) {
     addedPhotos.length = 0;
     dirty = false;
     renderList();
-    sheet.close(true);
+    leave();
     toast(isNew ? '追加しました' : '保存しました');
-    if (onSaved) onSaved(rec);
     if (again) setTimeout(() => openEditor(null, { presetKind: rec.kind }), 320);
   }
 
@@ -512,7 +621,7 @@ function openSummary() {
       el('span', { class: 'check', 'aria-hidden': 'true', text: f.role === value ? '✓' : '' }));
       parts.push(el('div', { class: 'sec', text: '自分の役割ごと' }),
         el('div', { class: 'list role-list' }, roleRow('', 'すべての公演', total), sum.roleCounts.map((x) => roleRow(x.role, x.role, x.count))),
-        el('p', { class: 'footnote', text: '1 つの公演に役割がいくつかあれば、それぞれに数えます' }));
+        el('p', { class: 'footnote', text: '役割が 2 つ以上ある公演は、それぞれに数えます' }));
     }
 
     if (sum.byYear.length) {
@@ -550,9 +659,12 @@ async function copyText(text) {
 
 // ---------- 書き出しと読み込み ----------
 
+let settingsSheet = null; // 読み込むファイルを選んだら閉じ、確かめのアラートをシートに重ねない（③）
+
 function openSettings() {
   const countPhotos = state.records.reduce((s, r) => s + r.photos.length, 0);
   const sheet = openSheet({
+    onClose: () => { if (settingsSheet === sheet) settingsSheet = null; },
     title: 'データ',
     left: { label: '閉じる', onClick: () => sheet.close() },
     body: [
@@ -560,9 +672,10 @@ function openSettings() {
       el('div', { class: 'list' },
         el('button', { class: 'cell cell-btn', type: 'button', onclick: () => exportAll() }, '書き出す（JSON）'),
         el('button', { class: 'cell cell-btn', type: 'button', onclick: () => document.getElementById('import-input').click() }, '読み込む')),
-      el('p', { class: 'footnote', text: '記録と写真はこの端末の中だけにあります（外へ送りません）。機種変更やブラウザのデータを消す前に書き出してください。書き出しのファイルには写真も入ります。読み込むと、同じ記録は読み込んだ方に置き換わり、ほかの記録は消えません。' }),
+      el('p', { class: 'footnote', text: '記録と写真はこの端末の中だけにあり、外へ送りません。機種変更やブラウザのデータを消す前に書き出してください（写真も入ります）。読み込んでも今ある記録は消えません。' }),
     ],
   });
+  settingsSheet = sheet;
 }
 
 async function exportAll() {
@@ -630,7 +743,13 @@ function start() {
   chart.append(svg('chart'));
   chart.addEventListener('click', openSummary);
   const imp = document.getElementById('import-input');
-  imp.addEventListener('change', () => { const f = imp.files[0]; imp.value = ''; if (f) importFile(f); });
+  imp.addEventListener('change', () => {
+    const f = imp.files[0];
+    imp.value = '';
+    if (!f) return;
+    if (settingsSheet) settingsSheet.close(true);
+    importFile(f);
+  });
   load();
   renderList();
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {

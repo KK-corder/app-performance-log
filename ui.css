@@ -120,6 +120,15 @@ button.cell:active, a.cell:active { background: var(--fill); }
 .empty p { font-size: 15px; line-height: 1.45; }
 .empty .pill-btn { margin-top: 18px; }
 
+/* 読み込み中の仮表示: 出てくる行と同じ形（.list の中の .cell に、.thumb と .t1・.t2 の代わりの線）で待たせる。
+   箱を並べて別の形で待たせると、データが出た瞬間にガタつく（2026-12-30 X のまとめ ⑩） */
+.skel { display: block; height: 12px; border-radius: 6px; background: var(--fill); }
+.skel.t1 { width: 55%; height: 14px; }
+.skel.t2 { width: 35%; margin-top: 8px; }
+.thumb.skel { height: 34px; }
+.loading .skel { animation: skel-pulse 1.4s ease-in-out infinite; }
+@keyframes skel-pulse { 50% { opacity: .45; } }
+
 /* ---- 小さな数の並び（一覧の上の集計など） ---- */
 .stats { display: flex; margin: 4px 16px 0; background: var(--cell); border-radius: var(--radius-list); }
 .stat { flex: 1 1 0; min-width: 0; padding: 10px 8px; text-align: center; position: relative; }
@@ -223,4 +232,5 @@ body.has-tabbar main { padding-bottom: calc(var(--safe-b) + 90px); }
 /* ---- 動き（端末で動きを減らしているときは止める） ---- */
 @media (prefers-reduced-motion: reduce) {
   .sheet, .backdrop, .toast, .switch::before, .switch::after { transition: none; }
+  .loading .skel { animation: none; }
 }
